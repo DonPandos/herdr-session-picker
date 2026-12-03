@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "title": "Sessions",
+  "overlay": { "kind": "dialog", "width": 520 },
+  "palette": [
+    {
+      "title": "Sessions: open or create a core session",
+      "command": "mod.open",
+      "args": { "name": "session-picker" },
+      "words": "session sessions core hc window switch new open"
+    }
+  ]
+}
