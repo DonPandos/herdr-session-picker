@@ -12,18 +12,20 @@ This mod gives you a session switch like the one in tmux or the `herdr` terminal
 
 ## Features
 
-- Lists every herdr-core session on this Mac.
+- Lists every herdr-core session on this computer.
 - Shows which session this window uses, which sessions have a running core, and which sessions already have a window.
 - Opens a session in a new Herdr window, with its own app home.
-- Switches to a session that already has a window. It shows that window and hides the current one.
+- Switches to a session that already has a window. On macOS it shows that window and hides the current one. On Linux it brings that window to the front (see [Linux](#linux)).
 - Creates a new session from a name you type. It checks the name first.
 - Filters the list while you type.
 - Opens with `cmd-shift-o` or from the command palette ("Sessions").
 
 ## Requirements
 
-- **macOS.** The mod uses `open`, `lsof`, `osascript` and the `.app` bundle layout. It does not work on Linux or Windows.
-- **Herdr desktop app.** Tested with herdr-app 0.1.18.
+- **macOS or Linux.** Windows is not supported.
+  - macOS: the mod uses `open`, `lsof`, `osascript` and the `.app` bundle layout.
+  - Linux: the mod reads `/proc` and needs `awk`, `readlink` and `setsid` (or `nohup`). To bring an open window to the front it needs `wmctrl`, which works only on X11. The Linux support was tested only in a container, not with a real Herdr Linux window.
+- **Herdr desktop app.** Tested with herdr-app 0.1.18 and 0.1.20 on macOS.
 - **herdr-core** (`hc`). Tested with hc 0.1.23. The Herdr app installs it.
 
 ## Install
@@ -64,7 +66,7 @@ The agent reads the files and tells you what the mod does. Then it copies `mods/
    HERDR_APP_HOME=~/.config/herdr-app herdr-app check ~/.config/herdr-app/mods/session-picker
    ```
 
-   `herdr-app` is the app's program: `/Applications/Herdr.app/Contents/MacOS/Herdr` or `~/Applications/Herdr.app/Contents/MacOS/Herdr`.
+   `herdr-app` is the app's program. On macOS it is `/Applications/Herdr.app/Contents/MacOS/Herdr` or `~/Applications/Herdr.app/Contents/MacOS/Herdr`. On Linux, use the path where you installed the app.
 
 You only need to install the mod in the default app home. The mod adds itself to the app homes that it creates (see [Sessions and app homes](#sessions-and-app-homes)).
 
@@ -122,17 +124,29 @@ Name rules (the same rules as herdr-core):
 - The name must not be empty. Spaces at the start and end are removed.
 - The name must not be `.` or `..`.
 - No control characters, and none of `/ \ : * ? " < > |`.
-- The name must be short enough for the core's socket path. The limit is 103 bytes for the full path, so the maximum name length depends on the length of your home folder path. With the default state folder and a short home folder path (about 12 characters), the limit is about 20 characters.
+- The name must be short enough for the core's socket path. The limit is 103 bytes on macOS and 107 bytes on Linux for the full path, so the maximum name length depends on the length of your home folder path. With the default state folder and a short home folder path (about 12 characters), the limit is about 20 characters.
 
 If the name breaks a rule, the row shows the problem in red and Enter does nothing.
 
 ### Hidden windows
 
-A switch hides the current window, like `cmd-h`. The window keeps running. It is only hidden. To get it back:
+On macOS, a switch hides the current window, like `cmd-h`. The window keeps running. It is only hidden. To get it back:
 
 - Open the picker in any Herdr window and choose that session.
 - Or use `cmd-tab`. Each Herdr window is its own app process, so `cmd-tab` can show more than one Herdr icon.
 - Or click a Herdr icon in the Dock.
+
+### Linux
+
+- A new window starts as its own process (`setsid`), so it keeps running when the window that started it closes.
+- The current window is not hidden. Both windows stay open.
+- To bring a window that is already open to the front, the mod uses `wmctrl`. `wmctrl` works only on X11. On Wayland, or without `wmctrl`, the picker says that the window is open, and you switch to it yourself.
+- A new window usually gets the focus by itself. If `wmctrl` cannot bring it to the front, this is not an error.
+- If Herdr runs as an AppImage, the mod starts the AppImage file (`$APPIMAGE`) again for a new window.
+
+### Separate GitHub logins per session
+
+If the folder `~/.config/gh-<session>` exists, the mod starts the new window with `GH_CONFIG_DIR=~/.config/gh-<session>`. Then `gh` in that window, and the `gh` calls of its mods, use the login in that folder. Without the folder, the window uses your normal `gh` login.
 
 ### Sessions and app homes
 
@@ -157,7 +171,7 @@ A new app home shows Herdr's welcome screen on its first start.
 
 ## How it works
 
-1. **Read the sessions.** The mod runs a short `sh` script. The script lists the folders in `${XDG_STATE_HOME:-~/.local/state}/herdr-core/`. It runs `lsof` on each `core.lock` file. A session whose `core.lock` is open has a running core.
+1. **Read the sessions.** The mod runs a short `sh` script. The script lists the folders in `${XDG_STATE_HOME:-~/.local/state}/herdr-core/`. A session whose `core.lock` is open has a running core. On macOS the script checks this with `lsof`. On Linux it reads the open files in `/proc/*/fd`.
 2. **Find this window's session.** It reads `HC_SESSION` from the window's environment. If it is empty, the session is `default` (herdr-core does the same).
 3. **Find open windows.** For each other session it runs `herdr-app status` with `HERDR_APP_HOME=<home of that session>`. If the command succeeds, a window is open.
 4. **Open a new window.** It creates the app home and the symlinks (see above). Then it runs:
@@ -166,24 +180,29 @@ A new app home shows Herdr's welcome screen on its first start.
    open -n -a Herdr.app --env HERDR_APP_HOME=<home> --env HC_SESSION=<session>
    ```
 
-5. **Switch.** It finds the process ID of each window with `lsof -t <home>/herdr-app.sock`. Then it runs a small JavaScript for Automation script with `osascript`. The script uses AppKit to show and activate the target window and to hide the current window.
+   On Linux it starts the Herdr program (`/proc/<pid>/exe`, or `$APPIMAGE`) with `setsid env HERDR_APP_HOME=<home> HC_SESSION=<session> <program>`. It removes `GH_CONFIG_DIR` from the inherited environment unless the session has its own `gh` folder.
+
+5. **Switch.** It finds the process ID of each window from its socket `<home>/herdr-app.sock`. On macOS it uses `lsof -t`, then a small JavaScript for Automation script with `osascript`. The script uses AppKit to show and activate the target window and to hide the current window. On Linux it finds the socket's inode in `/proc/net/unix` and the process that holds it. Then it runs `wmctrl -ia <window>` for the first window of that process.
 
 The mod does not use Herdr's own "raise" message, because macOS 14 and later ignores a request for focus from a background app. Mods also cannot run `app.hide`.
 
 ## Security
 
-The mod runs programs on your Mac. Read `mods/session-picker/main.js` before you install it. It is about 270 lines.
+The mod runs programs on your computer. Read `mods/session-picker/main.js` before you install it. It is about 340 lines.
 
-- **Programs it runs:** `/bin/sh`, `ps`, `/usr/sbin/lsof`, `/usr/bin/open`, `/usr/bin/osascript`, and the Herdr app's own program (`herdr-app status`).
-- **Files it reads:** the herdr-core state folder (only the folder names and the `core.lock` files) and the app homes.
+- **Programs it runs:**
+  - Both systems: `/bin/sh`, `/usr/bin/env` and the Herdr app's own program (`herdr-app status`, and on Linux a new window).
+  - macOS: `ps`, `/usr/sbin/lsof`, `/usr/bin/open`, `/usr/bin/osascript`.
+  - Linux: `awk`, `readlink`, `setsid` (or `nohup`), `sort`, and `wmctrl` if it is installed.
+- **Files it reads:** the herdr-core state folder (only the folder names and the `core.lock` files) and the app homes. On Linux also `/proc/net/unix` and the links in `/proc/*/fd` (only their targets, not the file contents).
 - **Files it writes:** it creates app homes (`~/.herdr-app-<session>`) and the symlinks listed above. It never replaces or deletes a file.
-- **Windows:** it shows, activates and hides Herdr windows through AppKit.
+- **Windows:** on macOS it shows, activates and hides Herdr windows through AppKit. On Linux it can only activate a Herdr window with `wmctrl`.
 - **Network:** none.
 - **No stop or delete actions.** It never stops a core and never deletes a session or a window.
 
 ## Limits
 
-- macOS only.
+- macOS and Linux only. The Linux support was tested only in a container, not with a real Herdr Linux window. The `wmctrl` part was not tested.
 - The session list shows only sessions that have a folder in the state folder. A session that never started is not in the list.
 - The mod finds a window only if the window uses the home naming above. A window started with another `HERDR_APP_HOME` is not found, and the mod can start a second window for the same session.
 - The name check does not know about `XDG_RUNTIME_DIR`, `HC_SOCKET` or a `socket` setting in the core config. With these, the real socket path limit can be different.
@@ -204,16 +223,22 @@ The mod runs programs on your Mac. Read `mods/session-picker/main.js` before you
 - A new window took more than 15 seconds to start. Open the picker again and choose the session. It now has a window, so the mod switches to it.
 
 **"Cannot switch to …"**
-- `osascript` could not show the window. Try again, or use `cmd-tab`.
+- macOS: `osascript` could not show the window. Try again, or use `cmd-tab`.
+
+**"The … window is open, but this system cannot bring it to the front."** (Linux)
+- `wmctrl` is not installed, or you use Wayland. Switch to the window yourself, for example with `alt-tab`.
 
 **A session is not in the list.**
-- The session never started on this Mac, or the window uses another `XDG_STATE_HOME`.
+- The session never started on this computer, or the window uses another `XDG_STATE_HOME`.
 
 **"Too long for the core's socket path."**
 - Use a shorter session name.
 
-**"Cannot find Herdr.app from …"**
+**"Cannot find Herdr.app from …"** (macOS)
 - The Herdr program does not run from inside `Herdr.app`. The mod needs the `.app` bundle to start new windows.
+
+**"Cannot find the Herdr program from …"** or **"Cannot start …"** (Linux)
+- The mod could not read the program path from `/proc/<pid>/exe`, or could not start it. Check that the Herdr program still exists at that path.
 
 ## Uninstall
 
